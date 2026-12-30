@@ -156,6 +156,30 @@ async function deriveBudgetDatabaseId() {
 }
 
 /**
+ * Name of the Date column on Daily Transactions: the configured one, else the first property
+ * of type "date" in the schema (null if there is none). Only used for late entries, so a
+ * failure here logs and leaves the date out instead of blocking the save.
+ */
+async function lateEntryDateProperty() {
+  if (NOTION_DATE_PROPERTY_NAME) return NOTION_DATE_PROPERTY_NAME;
+  const cached = categoryCache.get("date_property");
+  if (cached !== undefined) return cached;
+
+  try {
+    const db = await notion.databases.retrieve({
+      database_id: NOTION_DATABASE_ID,
+    });
+    const match = Object.entries(db.properties).find(([, prop]) => prop.type === "date");
+    const name = match ? match[0] : null;
+    categoryCache.set("date_property", name);
+    return name;
+  } catch (error) {
+    console.error("❌ Failed to look up the Date property:", error.message);
+    return null;
+  }
+}
+
+/**
  * Fetch the rows of a Budgeting database as categories ({ key, label, pageId }),
  * where the key IS the page id. Cached for 5 minutes (per database id); on a Notion
  * error we serve a stale cache if available, otherwise an empty list (overlay still
@@ -259,8 +283,10 @@ function formatIDR(amount) {
  * @param {string} [categoryPageId] - optional Notion relation page id for the
  *   chosen category (overlay mode). Falls back to NOTION_LIVING_COST_PAGE_ID
  *   when omitted, preserving the original Telegram-path behavior.
+ * @param {string} [lateDate] - YYYY-MM-DD of the expense when it is entered on a later
+ *   day; written to the Date column because created_time would show the entry day.
  */
-async function createNotionTransaction(name, amount, categoryPageId) {
+async function createNotionTransaction(name, amount, categoryPageId, lateDate) {
   try {
     const properties = {
       Name: {
@@ -277,10 +303,17 @@ async function createNotionTransaction(name, amount, categoryPageId) {
       },
     };
 
-    // Only stamp a Date property if one is configured. DBs that use a created_time
+    const lateDateProperty = lateDate ? await lateEntryDateProperty() : null;
+    if (lateDate && !lateDateProperty) {
+      console.warn(`⚠️  No Date property to store ${lateDate}; the row keeps today's date`);
+    }
+
+    // Otherwise only stamp a Date property if one is configured. DBs that use a created_time
     // property (e.g. "created_at") populate the date automatically — writing a
     // non-existent "Date" property would make the Notion API reject the whole page.
-    if (NOTION_DATE_PROPERTY_NAME) {
+    if (lateDateProperty) {
+      properties[lateDateProperty] = { date: { start: lateDate } };
+    } else if (NOTION_DATE_PROPERTY_NAME) {
       const today = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
       properties[NOTION_DATE_PROPERTY_NAME] = {
         date: {
@@ -409,13 +442,20 @@ app.post("/webhook/transaction", async (req, res) => {
  */
 app.post("/webhook/transaction/confirm", async (req, res) => {
   try {
-    const { transactionId, name, categoryKey } = req.body;
+    const { transactionId, name, categoryKey, date } = req.body;
 
     // Validate input
     if (!transactionId || typeof name !== "string" || name.trim() === "") {
       return res.status(400).json({
         success: false,
         error: "transactionId and a non-empty name are required.",
+      });
+    }
+
+    if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({
+        success: false,
+        error: "date must be YYYY-MM-DD.",
       });
     }
 
@@ -442,7 +482,8 @@ app.post("/webhook/transaction/confirm", async (req, res) => {
     const notionPage = await createNotionTransaction(
       name.trim(),
       transaction.amount,
-      categoryPageId
+      categoryPageId,
+      date
     );
     cache.del(transactionId);
 
