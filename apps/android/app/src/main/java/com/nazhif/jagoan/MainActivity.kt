@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import com.nazhif.jagoan.overlay.OverlayCategory
 import com.nazhif.jagoan.overlay.OverlayController
 import com.nazhif.jagoan.overlay.OverlayTransaction
+import com.nazhif.jagoan.overlay.formatIdr
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.nazhif.jagoan.ui.theme.JagoanAndroidTheme
+import kotlinx.coroutines.launch
 
 /**
  * MainActivity - The main screen of the Jagoan app
@@ -57,8 +59,12 @@ class MainActivity : ComponentActivity() {
                 Handler(Looper.getMainLooper()).postDelayed({ onResult(true, null) }, 700)
             },
             onDiscard = { },
+            // Own history, so test taps never reorder the real picker.
+            historyName = "category_history_test",
         )
     }
+
+    private val recorder by lazy { ExpenseRecorder.get(this) }
 
     private fun showTestOverlay() {
         testOverlay.show(
@@ -66,11 +72,10 @@ class MainActivity : ComponentActivity() {
                 transactionId = "test-${System.currentTimeMillis()}",
                 amount = 12345.0,
                 categories = listOf(
-                    OverlayCategory("week1", "Week 1"),
-                    OverlayCategory("rokok", "Rokok"),
-                    OverlayCategory("amplop", "amplop"),
-                    OverlayCategory("invest", "INVEST"),
-                ),
+                    // Sized like a real month, so "Lainnya" and long labels are exercised too.
+                    "bpjs", "Plat nomor & Pajak motor", "Servis motor", "week 1", "week 2",
+                    "week 3", "week 4", "Rokok", "Kosan", "Unexpected", "Subscribtion",
+                ).map { OverlayCategory(it, it) },
             )
         )
     }
@@ -84,8 +89,48 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             JagoanAndroidTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    NotificationAccessScreen(
+                val pending by recorder.pending.items.collectAsState()
+                var openingId by remember { mutableStateOf<String?>(null) }
+                val snackbar = remember { SnackbarHostState() }
+                val scope = rememberCoroutineScope()
+                // Debug builds get a button to preview the overlay on demand.
+                val onTestOverlayClick: (() -> Unit)? =
+                    if (BuildConfig.DEBUG) ({ showTestOverlay() }) else null
+
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    snackbarHost = { SnackbarHost(snackbar) },
+                ) { innerPadding ->
+                    val isReady = permissionState.value && overlayPermissionState.value
+                    if (isReady && pending.isNotEmpty()) {
+                        PendingExpensesScreen(
+                            expenses = pending,
+                            openingId = openingId,
+                            onReenter = { expense ->
+                                openingId = expense.id
+                                recorder.reenter(expense) { error ->
+                                    openingId = null
+                                    if (error != null) scope.launch { snackbar.showSnackbar(error) }
+                                }
+                            },
+                            onDelete = { expense ->
+                                recorder.pending.remove(expense.id)
+                                scope.launch {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    val result = snackbar.showSnackbar(
+                                        message = "${formatIdr(expense.amount)} dihapus",
+                                        actionLabel = "Urungkan",
+                                        duration = SnackbarDuration.Long,
+                                    )
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        recorder.pending.add(expense)
+                                    }
+                                }
+                            },
+                            onTestOverlayClick = onTestOverlayClick,
+                            modifier = Modifier.padding(innerPadding),
+                        )
+                    } else NotificationAccessScreen(
                         isPermissionGranted = permissionState.value,
                         isOverlayGranted = overlayPermissionState.value,
                         onEnableClick = {
@@ -94,10 +139,7 @@ class MainActivity : ComponentActivity() {
                         onEnableOverlayClick = {
                             openOverlaySettings()
                         },
-                        // Debug builds get a button to preview the overlay on demand.
-                        onTestOverlayClick = if (BuildConfig.DEBUG) {
-                            { showTestOverlay() }
-                        } else null,
+                        onTestOverlayClick = onTestOverlayClick,
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -264,6 +306,15 @@ fun NotificationAccessScreen(
                 Text(
                     text = "Every time you make a transaction, you'll be asked for the purpose " +
                             "— via a quick on-screen popup or Telegram, depending on the server mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Pengeluaran yang terlewat akan muncul di sini untuk dicatat ulang.",
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

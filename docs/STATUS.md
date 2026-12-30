@@ -46,7 +46,7 @@ It is a thin, event-driven pipeline — not microservices, not MVC.
 
 | Layer | Stack |
 |---|---|
-| Android | Kotlin, Jetpack Compose (Material3), NotificationListenerService, Coroutines, OkHttp 4.12, lifecycle/savedstate; `minSdk 30 / target 36`, `versionCode 2 / 1.1` |
+| Android | Kotlin, Jetpack Compose (Material3), NotificationListenerService, Coroutines, OkHttp 4.12, lifecycle/savedstate; `minSdk 30 / target 36`, `versionCode 6 / 1.5` |
 | Server | Node 18 (ESM), Express 4, Telegraf 4, `@notionhq/client` 2, node-cache, dotenv |
 | Infra | Docker Compose (app + nginx), host nginx reverse proxy, `jagoan.nemoris.site` |
 
@@ -55,11 +55,13 @@ It is a thin, event-driven pipeline — not microservices, not MVC.
 | Feature | Status | Notes |
 |---|---|---|
 | Notification interception (Jago only) | ✅ | filters `com.jago.digitalBanking`, regex IDR amount |
-| OUTGOING vs INCOMING classification | ✅ | keyword lists (EN + ID); server only logs OUTGOING |
+| OUTGOING / INCOMING / INTERNAL classification | ✅ | `NotificationClassifier`; unknown text defaults to OUTGOING; moves between own Pockets are INTERNAL (English wording only); server only processes OUTGOING, so the other two show no overlay |
 | Duplicate suppression | ✅ | same amount within 5 s dropped |
 | Telegram confirmation flow | ✅ | original path, still default (`MODE=telegram`) |
 | **Overlay confirmation flow** | ✅ | floating glass card; `MODE=overlay` |
-| Category picker | ✅ | chips in overlay; written as Notion `Budgeting` relation |
+| **Re-enter missed expenses** | ✅ | every OUTGOING expense is stored on-device (`PendingExpenseStore`) before the overlay opens and leaves only when saved or deleted; the home screen lists the rest under "Belum dicatat" with Catat / Hapus (undo). Re-entry posts the amount again for a fresh transaction, so the 1 h server cache does not matter |
+| Late-entry date | ✅ | `/confirm` takes an optional `date` (YYYY-MM-DD), sent when the expense day is not today and written to the DB's Date column. |
+| Category picker | ✅ | two rows of chips, most recently used first (`CategoryHistory`, stored by label on-device), "Lainnya" opens the full list; nothing is preselected and Simpan needs a pick; written as Notion `Budgeting` relation |
 | **Live category derivation** | ✅ | categories auto-pulled from the Daily Transactions `Budgeting` relation; only `NOTION_DATABASE_ID` needs updating monthly |
 | Notion write | ✅ | Name + Amount + optional Date + category relation |
 | Two-step permission flow + auto-return | ✅ | notification access auto-returns to app; settle re-check fixes read race |
@@ -80,7 +82,8 @@ It is a thin, event-driven pipeline — not microservices, not MVC.
 4. User types a purpose, taps a category, **Simpan** →
    `POST /webhook/transaction/confirm {transactionId, name, categoryKey}`.
 5. Server writes to Notion (`Name`, `Amount`, `Budgeting` relation), clears the cache.
-   Cancel/Back → `POST /webhook/transaction/discard`.
+   Cancel/Back → `POST /webhook/transaction/discard`; the expense stays in the app's
+   "Belum dicatat" list.
 
 **Telegram mode (default):** same `POST /webhook/transaction`, but the server sends a
 Telegram DM and the user's text reply is written to Notion via `bot.on("text")`.
