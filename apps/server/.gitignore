@@ -1,8 +1,10 @@
 # Dependencies
 node_modules/
 
-# Environment variables
+# Environment variables, including backups such as .env.bak.rollover-*
 .env
+.env.*
+!.env.example
 
 # Logs
 logs
