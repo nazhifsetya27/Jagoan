@@ -37,14 +37,21 @@ budgeting database. Single-user.
 
 - `POST /webhook/transaction` `{amount,type}` — caches txn; telegram mode DMs the user,
   overlay mode returns `{mode,transactionId,amount,categories}`.
-- `POST /webhook/transaction/confirm` `{transactionId,name,categoryKey}` — writes to Notion.
+- `POST /webhook/transaction/confirm` `{transactionId,name,categoryKey,date?}` — writes to Notion;
+  `date` only for expenses entered on a later day.
 - `POST /webhook/transaction/discard` `{transactionId}` — drops a cancelled txn.
 - `GET /health`.
 
 ## Key Android files
 
-- `…/JagoanListenerService.kt` — sensor: parse amount/type, dedup, POST, overlay trigger,
-  confirm/discard, notification-access auto-return (`onListenerConnected`).
+- `…/JagoanListenerService.kt` — sensor: parse amount/type, dedup, notification-access
+  auto-return (`onListenerConnected`).
+- `…/ListenerWatchdog.kt` — revives the listener after a process kill by binding to our own
+  service. `requestRebind()` and toggling notification access do **not** fix that state; from
+  adb only `am force-stop com.nazhif.jagoan` does. `MissedNotifications.kt` = catch-up + dedup.
+- `…/ExpenseRecorder.kt` — one per process, shared by service + activity: server calls, overlay
+  trigger, confirm/discard, re-entry. `PendingExpenses.kt` = on-device list of unsaved expenses,
+  `PendingExpensesScreen.kt` = its UI.
 - `…/overlay/` — `OverlayController` (WindowManager card), `OverlayLifecycleOwner`
   (ViewTree owners so Compose runs outside an Activity), `OverlayContent` (glass UI).
 - `…/MainActivity.kt` — two-step permission flow + debug "Test Overlay" button.

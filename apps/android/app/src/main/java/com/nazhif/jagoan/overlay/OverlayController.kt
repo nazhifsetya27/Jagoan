@@ -36,7 +36,7 @@ import kotlin.math.hypot
  *   stays fully readable (e.g. while showing a QRIS receipt to a merchant). Drag it anywhere;
  *   tap it to expand back to the card.
  *
- * Input state (`purpose`, `selectedKey`) is hoisted here on the controller, so it survives
+ * Input state (`purpose`, `selectedKey`, category order) is hoisted here on the controller, so it survives
  * card ⇄ bubble toggles without re-typing.
  *
  * All public methods hop to the main thread; all WindowManager work stays on the main thread.
@@ -50,9 +50,11 @@ class OverlayController(
         onResult: (success: Boolean, errorMessage: String?) -> Unit,
     ) -> Unit,
     private val onDiscard: (transactionId: String) -> Unit,
+    historyName: String = "category_history",
 ) {
     private val tag = "JagoanOverlay"
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val categoryHistory by lazy { CategoryHistory(context, historyName) }
     private val windowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
@@ -71,6 +73,8 @@ class OverlayController(
     // minimize/maximize without re-creating the window. Reset on each new transaction.
     private var purpose by mutableStateOf("")
     private var selectedKey by mutableStateOf<String?>(null)
+    private var categories by mutableStateOf<List<OverlayCategory>>(emptyList())
+    private var showAllCategories by mutableStateOf(false)
     private var minimized by mutableStateOf(false)
 
     // Bubble position within the current transaction; reset to the default on each show.
@@ -85,9 +89,14 @@ class OverlayController(
         mainHandler.post { showInternal(transaction) }
     }
 
-    /** Remove the overlay if present. Safe to call from any thread. */
-    fun dismiss() {
-        mainHandler.post { dismissInternal(discard = false) }
+    /**
+     * True when a transaction is still open; expands it if it was minimized to the bubble.
+     * Main thread only.
+     */
+    fun bringToFront(): Boolean {
+        if (currentTransaction == null) return false
+        if (minimized) toggleMinimize()
+        return true
     }
 
     private fun showInternal(transaction: OverlayTransaction) {
@@ -100,7 +109,10 @@ class OverlayController(
 
         uiState = OverlayUiState.Editing
         purpose = ""
-        selectedKey = transaction.categories.firstOrNull()?.key
+        // Deliberately nothing preselected: a default silently files forgotten picks under it.
+        selectedKey = null
+        categories = CategoryOrder.rank(transaction.categories, categoryHistory.recentLabels())
+        showAllCategories = false
         minimized = false
         currentTransactionId = transaction.transactionId
         currentTransaction = transaction
@@ -131,8 +143,11 @@ class OverlayController(
                         uiState = uiState,
                         purpose = purpose,
                         onPurposeChange = { purpose = it },
+                        categories = categories,
                         selectedKey = selectedKey,
-                        onSelectCategory = { selectedKey = it },
+                        onSelectCategory = { selectCategory(it) },
+                        showAllCategories = showAllCategories,
+                        onShowAllChange = { showAllCategories = it },
                         onMinimizeToggle = { toggleMinimize() },
                         onSave = { name, categoryKey -> handleSave(name, categoryKey) },
                         onCancel = { handleCancel() },
@@ -345,12 +360,23 @@ class OverlayController(
 
     // --------------------------------------------------------------- actions ----
 
+    private fun selectCategory(key: String) {
+        selectedKey = key
+        // Picked from the full list: collapse it again and keep the pick visible up front.
+        if (showAllCategories) {
+            categories = CategoryOrder.moveToFront(categories, key)
+            showAllCategories = false
+        }
+    }
+
     private fun handleSave(name: String, categoryKey: String?) {
         val txnId = currentTransactionId ?: return
+        val categoryLabel = categories.firstOrNull { it.key == categoryKey }?.label
         uiState = OverlayUiState.Saving
         onConfirm(txnId, name, categoryKey) { success, errorMessage ->
             // Delivered on the main thread by the caller.
             if (success) {
+                categoryLabel?.let { categoryHistory.record(it) }
                 uiState = OverlayUiState.Success
                 mainHandler.postDelayed({ dismissInternal(discard = false) }, SUCCESS_DISMISS_MS)
             } else {
