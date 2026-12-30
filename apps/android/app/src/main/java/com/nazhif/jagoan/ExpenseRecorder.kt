@@ -52,11 +52,14 @@ class ExpenseRecorder private constructor(private val context: Context) {
         onDiscard = ::discard,
     )
 
-    /** A new expense: remember it first, then ask what it was for. */
-    fun onExpenseDetected(amount: Double, text: String, timeMs: Long) {
+    /**
+     * A new expense: remember it first, then ask what it was for. A [late] one was made while
+     * the listener was dead, so the overlay also says when it was and what the bank wrote.
+     */
+    fun onExpenseDetected(amount: Double, text: String, timeMs: Long, late: Boolean = false) {
         val expense = PendingExpense(amount = amount, text = text, timeMs = timeMs)
         pending.add(expense)
-        scope.launch { openOverlay(expense, note = null) }
+        scope.launch { openOverlay(expense, note = if (late) noteFor(expense) else null) }
     }
 
     /** Money in / internal moves: the server only logs these. */
@@ -81,7 +84,7 @@ class ExpenseRecorder private constructor(private val context: Context) {
             return
         }
         scope.launch {
-            val error = openOverlay(expense, note = "${formatTime(expense.timeMs)} · ${expense.text}")
+            val error = openOverlay(expense, note = noteFor(expense))
             mainHandler.post { onResult(error) }
         }
     }
@@ -126,6 +129,8 @@ class ExpenseRecorder private constructor(private val context: Context) {
         )
         return null
     }
+
+    private fun noteFor(expense: PendingExpense) = "${formatTime(expense.timeMs)} · ${expense.text}"
 
     private fun parseCategories(response: JSONObject): List<OverlayCategory> {
         val array = response.optJSONArray("categories") ?: return emptyList()

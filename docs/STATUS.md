@@ -46,7 +46,7 @@ It is a thin, event-driven pipeline — not microservices, not MVC.
 
 | Layer | Stack |
 |---|---|
-| Android | Kotlin, Jetpack Compose (Material3), NotificationListenerService, Coroutines, OkHttp 4.12, lifecycle/savedstate; `minSdk 30 / target 36`, `versionCode 6 / 1.5` |
+| Android | Kotlin, Jetpack Compose (Material3), NotificationListenerService, Coroutines, OkHttp 4.12, lifecycle/savedstate; `minSdk 30 / target 36`, `versionCode 7 / 1.6` |
 | Server | Node 18 (ESM), Express 4, Telegraf 4, `@notionhq/client` 2, node-cache, dotenv |
 | Infra | Docker Compose (app + nginx), host nginx reverse proxy, `jagoan.nemoris.site` |
 
@@ -56,7 +56,9 @@ It is a thin, event-driven pipeline — not microservices, not MVC.
 |---|---|---|
 | Notification interception (Jago only) | ✅ | filters `com.jago.digitalBanking`, regex IDR amount |
 | OUTGOING / INCOMING / INTERNAL classification | ✅ | `NotificationClassifier`; unknown text defaults to OUTGOING; moves between own Pockets are INTERNAL (English wording only); server only processes OUTGOING, so the other two show no overlay |
-| Duplicate suppression | ✅ | same amount within 5 s dropped |
+| Duplicate suppression | ✅ | same amount posted within 5 s dropped (compares notification post times) |
+| **Listener watchdog** | ✅ | Android kills the process for LOW_MEMORY and sometimes never restarts the listener while still counting it as bound. `ListenerWatchdog` binds to our own service to bring it back: every 15 min (`JobScheduler`) and whenever the app is opened |
+| **Catch-up after a reconnect** | ✅ | Jago notifications posted while the listener was dead and still on screen are handled then (`MissedNotifications.kt`). Swiped-away ones are lost |
 | Telegram confirmation flow | ✅ | original path, still default (`MODE=telegram`) |
 | **Overlay confirmation flow** | ✅ | floating glass card; `MODE=overlay` |
 | **Re-enter missed expenses** | ✅ | every OUTGOING expense is stored on-device (`PendingExpenseStore`) before the overlay opens and leaves only when saved or deleted; the home screen lists the rest under "Belum dicatat" with Catat / Hapus (undo). Re-entry posts the amount again for a fresh transaction, so the 1 h server cache does not matter |

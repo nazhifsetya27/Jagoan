@@ -28,10 +28,11 @@ class JagoanListenerService : NotificationListenerService() {
     // Package name of the Jago banking app (verified via adb)
     private val JAGO_PACKAGE = "com.jago.digitalBanking"
     
-    // Deduplication: Store pairs of (Time, Amount)
-    // We keep a small history to prevent double-counting the EXACT same amount within a short window
-    private val processedTransactions = mutableListOf<Pair<Long, Double>>()
-    private val DEBOUNCE_TIME = 5000L // 5 seconds window for exact duplicate amounts
+    // The same amount announced twice within 5 seconds is one transaction.
+    private val dedup = AmountDedup()
+
+    // What was already handled, so a reconnect only picks up what was missed.
+    private val seen by lazy { SeenNotifications(this) }
 
     /**
      * OUTGOING, INCOMING or INTERNAL — see [NotificationClassifier] for why unknown
@@ -61,7 +62,17 @@ class JagoanListenerService : NotificationListenerService() {
         }
 
         Log.d(TAG, "📱 Jago notification received!")
+        handle(sbn, late = false)
+    }
 
+    /** [late] = found on screen after a reconnect instead of being delivered when posted. */
+    private fun handle(sbn: StatusBarNotification, late: Boolean) {
+        process(sbn, late)
+        // Marked last: being killed halfway should ask twice, not lose the expense.
+        seen.add(NotificationRef(sbn.key, sbn.postTime))
+    }
+
+    private fun process(sbn: StatusBarNotification, late: Boolean) {
         // Extract the notification content
         val notification = sbn.notification
         val extras = notification.extras
@@ -86,29 +97,14 @@ class JagoanListenerService : NotificationListenerService() {
             // amount made right after (e.g. topping up a Pocket, then paying from it).
             recorder.reportIgnored(amount, notificationType)
         } else if (amount != null) {
-            val currentTime = System.currentTimeMillis()
-            
-            // Cleanup: Remove transactions older than DEBOUNCE_TIME
-            processedTransactions.removeAll { (time, _) -> 
-                currentTime - time > DEBOUNCE_TIME 
-            }
-            
-            // Check if we already processed this EXACT amount recently
-            val isDuplicate = processedTransactions.any { (_, storedAmount) -> 
-                storedAmount == amount 
-            }
-            
-            if (isDuplicate) {
-                Log.d(TAG, "♻️ Duplicate transaction amount ($amount) detected within ${DEBOUNCE_TIME/1000}s, ignoring...")
+            if (dedup.isDuplicate(amount, sbn.postTime)) {
+                Log.d(TAG, "♻️ Duplicate transaction amount ($amount), ignoring...")
                 return
             }
 
-            // Add to processed list
-            processedTransactions.add(Pair(currentTime, amount))
-            
             Log.d(TAG, "💰 Amount extracted: $amount")
             if (notificationType == NotificationClassifier.OUTGOING) {
-                recorder.onExpenseDetected(amount, text, sbn.postTime)
+                recorder.onExpenseDetected(amount, text, sbn.postTime, late)
             } else {
                 recorder.reportIgnored(amount, notificationType)
             }
@@ -165,12 +161,41 @@ class JagoanListenerService : NotificationListenerService() {
     }
 
     /**
-     * Called when notification access is granted and the listener is bound. If the user
-     * just enabled it from our in-app flow, bring Jagoan back to the foreground so they
-     * don't have to navigate out of system settings manually.
+     * Called when the listener is bound: after notification access is granted, after a reboot,
+     * and after the process was killed. If the user just enabled access from our in-app flow,
+     * bring Jagoan back to the foreground so they don't have to navigate out of system
+     * settings manually.
      */
     override fun onListenerConnected() {
         super.onListenerConnected()
+        isConnected = true
+        ListenerWatchdog.schedule(this)
+        ListenerWatchdog.clearWarning(this)
+        catchUp()
+        returnToAppAfterGrant()
+    }
+
+    override fun onListenerDisconnected() {
+        isConnected = false
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        isConnected = false
+        super.onDestroy()
+    }
+
+    /** Handle Jago notifications posted while the listener was dead and still on screen. */
+    private fun catchUp() {
+        val since = seen.since(System.currentTimeMillis())
+        val active = runCatching { activeNotifications }.getOrNull().orEmpty()
+            .filter { it.packageName == JAGO_PACKAGE }
+        val missed = missedNotifications(active, seen.all(), since) { NotificationRef(it.key, it.postTime) }
+        Log.d(TAG, "🔌 Listener connected, ${missed.size} missed Jago notification(s)")
+        missed.forEach { handle(it, late = true) }
+    }
+
+    private fun returnToAppAfterGrant() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_AWAITING_NOTIF, false)) return
         prefs.edit().putBoolean(KEY_AWAITING_NOTIF, false).apply()
@@ -191,5 +216,10 @@ class JagoanListenerService : NotificationListenerService() {
     companion object {
         const val PREFS = "jagoan_prefs"
         const val KEY_AWAITING_NOTIF = "awaiting_notif_grant"
+
+        /** Whether the system is delivering notifications to this process right now. */
+        @Volatile
+        var isConnected = false
+            private set
     }
 }

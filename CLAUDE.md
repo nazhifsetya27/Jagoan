@@ -46,6 +46,9 @@ budgeting database. Single-user.
 
 - `…/JagoanListenerService.kt` — sensor: parse amount/type, dedup, notification-access
   auto-return (`onListenerConnected`).
+- `…/ListenerWatchdog.kt` — revives the listener after a process kill by binding to our own
+  service. `requestRebind()` and toggling notification access do **not** fix that state; from
+  adb only `am force-stop com.nazhif.jagoan` does. `MissedNotifications.kt` = catch-up + dedup.
 - `…/ExpenseRecorder.kt` — one per process, shared by service + activity: server calls, overlay
   trigger, confirm/discard, re-entry. `PendingExpenses.kt` = on-device list of unsaved expenses,
   `PendingExpensesScreen.kt` = its UI.
